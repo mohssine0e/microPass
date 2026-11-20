@@ -63,8 +63,10 @@ the database record intact for a later check.
 - [ ] Add per-app environment configuration with a clear distinction between
   ordinary variables and secrets. Design secret storage before accepting secrets.
 - [ ] Make runtime container logs available separately from deployment build logs.
-- [ ] Improve React around those flows: configuration editing, validation,
-  deployment history, and useful empty/error/loading states.
+- [x] Show deployment history and earlier recovery notes in React, with links to
+  each run's logs.
+- [ ] Improve React for future configuration editing and runtime logs, with
+  useful validation, empty, error, and loading states.
 - [ ] Run a real app repeatedly for a week and record operational friction.
 
 **Done when:** An app needing basic configuration can be deployed and diagnosed
@@ -95,3 +97,5 @@ use a PostgreSQL/RabbitMQ/Docker smoke test before calling a milestone complete.
   restarted; the Caddy URL returned HTTP 200.
 - JVM restart with broker down: the queued request survived restart and
   completed when RabbitMQ returned; the stable URL again returned HTTP 200.
+- React history view: frontend type-check and production build passed after the
+  history dialog was added; its API uses the existing deployment-history route.

@@ -12,7 +12,8 @@ together.
 
 ## Current v0.1 scope
 
-- React dashboard for application registration and lifecycle actions
+- React dashboard for application registration, lifecycle actions, deployment
+  history, and per-run logs
 - Spring Boot 3.3 / Java 21 REST API and deployment worker
 - RabbitMQ durable queue, prefetch one, dead-letter queue, and ACK after processing
 - Transactional deployment outbox with confirmed RabbitMQ publication and retry
