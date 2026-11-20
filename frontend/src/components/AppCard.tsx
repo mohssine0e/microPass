@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ArrowUpRight,
   Box,
+  Clock3,
   GitBranch,
   GitCommitHorizontal,
   Loader2,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { App, DeploymentStatus } from '../types';
 import { deleteApp, stopApp, triggerDeploy } from '../api';
+import { DeploymentHistoryModal } from './DeploymentHistoryModal';
 import { getEffectiveStatus, getStatusLabel, getStatusTone, isDeploymentActive } from '../status';
 
 interface AppCardProps {
@@ -28,6 +30,7 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
   const [deploying, setDeploying] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
 
   const deployment = app.latestDeployment;
   const status = getEffectiveStatus(app);
@@ -191,6 +194,13 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
           </button>
         )}
 
+        {deployment && (
+          <button type="button" onClick={() => setShowHistory(true)} className="button button--secondary application-card__logs">
+            <Clock3 className="h-4 w-4" />
+            <span>History</span>
+          </button>
+        )}
+
         {app.running && (
           <button
             type="button"
@@ -215,6 +225,17 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
           {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
         </button>
       </footer>
+      {showHistory && (
+        <DeploymentHistoryModal
+          appId={app.id}
+          appName={app.name}
+          onClose={() => setShowHistory(false)}
+          onOpenLogs={(selected) => {
+            setShowHistory(false);
+            onOpenLogs(selected.id, app.name, selected.status);
+          }}
+        />
+      )}
     </article>
   );
 }

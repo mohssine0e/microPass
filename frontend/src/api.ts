@@ -33,6 +33,12 @@ export async function fetchLatestDeployment(appId: number): Promise<Deployment |
   return res.json();
 }
 
+export async function fetchDeploymentHistory(appId: number): Promise<Deployment[]> {
+  const res = await fetch(`${API_BASE}/apps/${appId}/deployments`);
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to read deployment history'));
+  return res.json();
+}
+
 export async function createApp(form: CreateAppForm): Promise<App> {
   const res = await fetch(`${API_BASE}/apps`, {
     method: 'POST',
