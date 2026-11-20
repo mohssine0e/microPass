@@ -35,6 +35,9 @@ public class App {
     @Column
     private LocalDateTime createdAt;
 
+    @Column(length = 500)
+    private String recoveryMessage;
+
     public App() {}
 
     public App(Long id, String name, String gitUrl, String defaultBranch, String dockerfilePath, Integer targetPort,
@@ -120,4 +123,7 @@ public class App {
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+
+    public String getRecoveryMessage() { return recoveryMessage; }
+    public void setRecoveryMessage(String recoveryMessage) { this.recoveryMessage = recoveryMessage; }
 }

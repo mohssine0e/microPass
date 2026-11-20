@@ -151,9 +151,24 @@ public class DockerService {
     }
 
     public boolean isContainerRunning(String containerNameOrId) {
-        if (containerNameOrId == null || containerNameOrId.isBlank()) return false;
+        return inspectContainerState(containerNameOrId) == ContainerState.RUNNING;
+    }
+
+    public enum ContainerState { RUNNING, STOPPED, MISSING, UNKNOWN }
+
+    public ContainerState inspectContainerState(String containerNameOrId) {
+        if (containerNameOrId == null || containerNameOrId.isBlank()) return ContainerState.MISSING;
         List<String> inspectCmd = List.of("docker", "inspect", "-f", "{{.State.Running}}", containerNameOrId);
         CommandExecutor.ExecutionResult result = CommandExecutor.execute(inspectCmd, null, null);
-        return result.exitCode() == 0 && result.output().trim().equalsIgnoreCase("true");
+        if (result.exitCode() == 0) {
+            return result.output().trim().equalsIgnoreCase("true")
+                    ? ContainerState.RUNNING : ContainerState.STOPPED;
+        }
+        String output = result.output().toLowerCase(java.util.Locale.ROOT);
+        if (output.contains("no such object") || output.contains("no such container")) {
+            return ContainerState.MISSING;
+        }
+        log.warn("Could not inspect Docker container {}: {}", containerNameOrId, result.output().trim());
+        return ContainerState.UNKNOWN;
     }
 }

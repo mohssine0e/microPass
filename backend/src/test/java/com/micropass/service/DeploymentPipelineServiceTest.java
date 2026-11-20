@@ -4,10 +4,11 @@ import com.micropass.domain.App;
 import com.micropass.domain.AppRepository;
 import com.micropass.domain.Deployment;
 import com.micropass.domain.DeploymentRepository;
+import com.micropass.domain.DeploymentOutboxRepository;
+import com.micropass.domain.DeploymentOutbox;
 import com.micropass.domain.DeploymentStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
 import java.util.Optional;
 import java.time.LocalDateTime;
@@ -28,13 +29,14 @@ class DeploymentPipelineServiceTest {
 
     private AppRepository appRepository;
     private DeploymentRepository deploymentRepository;
+    private DeploymentOutboxRepository outboxRepository;
+    private DeploymentOutboxPublisher outboxPublisher;
     private WorkspaceService workspaceService;
     private GitService gitService;
     private DockerService dockerService;
     private PortAllocationService portAllocationService;
     private LogStreamService logStreamService;
     private HealthCheckService healthCheckService;
-    private RabbitTemplate rabbitTemplate;
     private ProxyRoutingService proxyRoutingService;
     private DeploymentPipelineService service;
 
@@ -42,24 +44,26 @@ class DeploymentPipelineServiceTest {
     void setUp() {
         appRepository = mock(AppRepository.class);
         deploymentRepository = mock(DeploymentRepository.class);
+        outboxRepository = mock(DeploymentOutboxRepository.class);
+        outboxPublisher = mock(DeploymentOutboxPublisher.class);
         workspaceService = mock(WorkspaceService.class);
         gitService = mock(GitService.class);
         dockerService = mock(DockerService.class);
         portAllocationService = mock(PortAllocationService.class);
         logStreamService = mock(LogStreamService.class);
         healthCheckService = mock(HealthCheckService.class);
-        rabbitTemplate = mock(RabbitTemplate.class);
         proxyRoutingService = mock(ProxyRoutingService.class);
         service = new DeploymentPipelineService(
                 appRepository,
                 deploymentRepository,
+                outboxRepository,
+                outboxPublisher,
                 workspaceService,
                 gitService,
                 dockerService,
                 portAllocationService,
                 logStreamService,
                 healthCheckService,
-                rabbitTemplate,
                 proxyRoutingService);
     }
 
@@ -74,6 +78,91 @@ class DeploymentPipelineServiceTest {
                 .hasMessageContaining("active deployment");
 
         verify(deploymentRepository, never()).save(any());
+    }
+
+    @Test
+    void triggerDeployment_recordsOutboxEventForQueuedDeployment() {
+        App app = app(7L, null);
+        when(appRepository.findById(7L)).thenReturn(Optional.of(app));
+        when(deploymentRepository.save(any(Deployment.class))).thenAnswer(invocation -> {
+            Deployment deployment = invocation.getArgument(0);
+            deployment.setId(21L);
+            return deployment;
+        });
+
+        Deployment deployment = service.triggerDeployment(7L);
+
+        assertThat(deployment.getStatus()).isEqualTo(DeploymentStatus.QUEUED);
+        org.mockito.ArgumentCaptor<DeploymentOutbox> event = org.mockito.ArgumentCaptor.forClass(DeploymentOutbox.class);
+        verify(outboxRepository).save(event.capture());
+        assertThat(event.getValue().getDeploymentId()).isEqualTo(21L);
+    }
+
+    @Test
+    void recovery_preservesQueuedDeploymentForRetry() {
+        Deployment queued = Deployment.builder().id(21L).app(app(7L, null)).status(DeploymentStatus.QUEUED).build();
+        when(deploymentRepository.findByStatusIn(any())).thenReturn(java.util.List.of(queued));
+
+        service.recoverStaleDeployments();
+
+        assertThat(queued.getStatus()).isEqualTo(DeploymentStatus.QUEUED);
+        verify(outboxRepository).save(any(DeploymentOutbox.class));
+        verify(deploymentRepository, never()).save(queued);
+    }
+
+    @Test
+    void recovery_keepsOldContainerAndRemovesInterruptedCandidate() {
+        App app = app(7L, "old-container");
+        Deployment interrupted = Deployment.builder().id(21L).app(app)
+                .status(DeploymentStatus.DEPLOYING).containerId("candidate-container").build();
+        when(deploymentRepository.findByStatusIn(any())).thenReturn(java.util.List.of(interrupted));
+        when(appRepository.findAll()).thenReturn(java.util.List.of(app));
+        when(dockerService.inspectContainerState("old-container"))
+                .thenReturn(DockerService.ContainerState.RUNNING);
+
+        service.recoverStaleDeployments();
+
+        assertThat(interrupted.getStatus()).isEqualTo(DeploymentStatus.CANCELLED);
+        assertThat(interrupted.getRecoveryMessage()).contains("restart");
+        verify(dockerService).stopAndRemoveContainer("candidate-container", null);
+        verify(dockerService, never()).stopAndRemoveContainer("old-container", null);
+    }
+
+    @Test
+    void recovery_clearsMissingActiveContainerAndRecordsReason() {
+        App app = app(7L, "missing-container");
+        app.setAllocatedPort(9101);
+        Deployment prior = Deployment.builder().id(20L).app(app)
+                .status(DeploymentStatus.HEALTHY).containerId("missing-container").build();
+        when(appRepository.findAll()).thenReturn(java.util.List.of(app));
+        when(dockerService.inspectContainerState("missing-container"))
+                .thenReturn(DockerService.ContainerState.MISSING);
+        when(deploymentRepository.findTopByAppIdAndContainerIdOrderByIdDesc(7L, "missing-container"))
+                .thenReturn(Optional.of(prior));
+
+        service.recoverStaleDeployments();
+
+        assertThat(app.getActiveContainerId()).isNull();
+        assertThat(app.getAllocatedPort()).isNull();
+        assertThat(app.getRecoveryMessage()).contains("Redeploy");
+        assertThat(prior.getStatus()).isEqualTo(DeploymentStatus.STOPPED);
+        assertThat(prior.getRecoveryMessage()).contains("missing");
+        verify(proxyRoutingService).deactivate(7L);
+    }
+
+    @Test
+    void recovery_doesNotClearActiveRecordWhenDockerCannotBeReached() {
+        App app = app(7L, "old-container");
+        app.setAllocatedPort(9101);
+        when(appRepository.findAll()).thenReturn(java.util.List.of(app));
+        when(dockerService.inspectContainerState("old-container"))
+                .thenReturn(DockerService.ContainerState.UNKNOWN);
+
+        service.recoverStaleDeployments();
+
+        assertThat(app.getActiveContainerId()).isEqualTo("old-container");
+        verify(appRepository, never()).save(app);
+        verify(proxyRoutingService, never()).deactivate(7L);
     }
 
     @Test

@@ -4,7 +4,9 @@ import com.micropass.domain.App;
 import com.micropass.domain.AppRepository;
 import com.micropass.domain.Deployment;
 import com.micropass.domain.DeploymentRepository;
+import com.micropass.domain.DeploymentOutboxRepository;
 import com.micropass.domain.DeploymentStatus;
+import com.micropass.service.DeploymentPipelineService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,12 +15,16 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @Testcontainers
@@ -33,6 +39,50 @@ class AppRepositoryPostgresIntegrationTest {
 
     @Autowired
     private DeploymentRepository deploymentRepository;
+
+    @Autowired
+    private DeploymentOutboxRepository outboxRepository;
+
+    @Autowired
+    private DeploymentPipelineService pipelineService;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+
+    @Test
+    @Transactional
+    @DisplayName("A queued request and its outbox event persist in one PostgreSQL transaction")
+    void queuedRequestHasDurableOutboxEvent() {
+        App app = App.builder().name("postgres-outbox-app")
+                .gitUrl("https://example.test/outbox.git").defaultBranch("main")
+                .dockerfilePath("Dockerfile").targetPort(80).build();
+        app = appRepository.save(app);
+
+        Deployment queued = pipelineService.triggerDeployment(app.getId());
+
+        assertThat(queued.getStatus()).isEqualTo(DeploymentStatus.QUEUED);
+        assertThat(outboxRepository.findById(queued.getId())).isPresent();
+        assertThat(outboxRepository.findById(queued.getId()).orElseThrow().getProcessedAt()).isNull();
+    }
+
+    @Test
+    @DisplayName("Rolling back the request also rolls back its outbox event")
+    void rollbackLeavesNoStrandedDeployment() {
+        App app = appRepository.save(App.builder().name("postgres-rollback-app")
+                .gitUrl("https://example.test/rollback.git").defaultBranch("main")
+                .dockerfilePath("Dockerfile").targetPort(80).build());
+        Long appId = app.getId();
+        AtomicReference<Long> deploymentId = new AtomicReference<>();
+
+        assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(status -> {
+            deploymentId.set(pipelineService.triggerDeployment(appId).getId());
+            throw new IllegalStateException("rollback test");
+        })).isInstanceOf(IllegalStateException.class);
+
+        assertThat(deploymentRepository.existsById(deploymentId.get())).isFalse();
+        assertThat(outboxRepository.existsById(deploymentId.get())).isFalse();
+        appRepository.delete(app);
+    }
 
     @Test
     @DisplayName("Verify real PostgreSQL container runs and persists microPass entities")

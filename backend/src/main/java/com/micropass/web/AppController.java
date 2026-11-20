@@ -4,6 +4,9 @@ import com.micropass.domain.App;
 import com.micropass.domain.AppRepository;
 import com.micropass.domain.Deployment;
 import com.micropass.domain.DeploymentRepository;
+import com.micropass.domain.DeploymentOutbox;
+import com.micropass.domain.DeploymentOutboxRepository;
+import com.micropass.domain.DeploymentStatus;
 import com.micropass.service.DeploymentPipelineService;
 import com.micropass.service.DockerService;
 import com.micropass.service.LogStreamService;
@@ -30,6 +33,7 @@ public class AppController {
 
     private final AppRepository appRepository;
     private final DeploymentRepository deploymentRepository;
+    private final DeploymentOutboxRepository outboxRepository;
     private final DeploymentPipelineService pipelineService;
     private final LogStreamService logStreamService;
     private final DockerService dockerService;
@@ -39,6 +43,7 @@ public class AppController {
     public AppController(
             AppRepository appRepository,
             DeploymentRepository deploymentRepository,
+            DeploymentOutboxRepository outboxRepository,
             DeploymentPipelineService pipelineService,
             LogStreamService logStreamService,
             DockerService dockerService,
@@ -46,6 +51,7 @@ public class AppController {
             ProxyRoutingService proxyRoutingService) {
         this.appRepository = appRepository;
         this.deploymentRepository = deploymentRepository;
+        this.outboxRepository = outboxRepository;
         this.pipelineService = pipelineService;
         this.logStreamService = logStreamService;
         this.dockerService = dockerService;
@@ -171,8 +177,23 @@ public class AppController {
                 d.getContainerId(),
                 d.getPort(),
                 d.getStartedAt(),
-                d.getFinishedAt()
+                d.getFinishedAt(),
+                queueState(d),
+                d.getRecoveryMessage()
         );
+    }
+
+    private String queueState(Deployment deployment) {
+        if (deployment.getStatus() != DeploymentStatus.QUEUED) return null;
+        return outboxRepository.findById(deployment.getId())
+                .map(this::outboxState)
+                .orElse("PENDING");
+    }
+
+    private String outboxState(DeploymentOutbox outbox) {
+        if (outbox.getProcessedAt() != null) return "BROKER_ACCEPTED";
+        if (outbox.getLastError() != null) return "RETRYING";
+        return "PENDING";
     }
 
     private String normalizeDockerfilePath(String requestedPath) {

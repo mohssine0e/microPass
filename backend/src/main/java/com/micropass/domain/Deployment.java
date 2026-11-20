@@ -40,6 +40,9 @@ public class Deployment {
     @Column
     private LocalDateTime finishedAt;
 
+    @Column(length = 500)
+    private String recoveryMessage;
+
     public Deployment() {
     }
 
@@ -219,4 +222,7 @@ public class Deployment {
     public void setFinishedAt(LocalDateTime finishedAt) {
         this.finishedAt = finishedAt;
     }
+
+    public String getRecoveryMessage() { return recoveryMessage; }
+    public void setRecoveryMessage(String recoveryMessage) { this.recoveryMessage = recoveryMessage; }
 }

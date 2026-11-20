@@ -14,5 +14,7 @@ public record DeploymentResponse(
                 String containerId,
                 Integer port,
                 LocalDateTime startedAt,
-                LocalDateTime finishedAt) {
+                LocalDateTime finishedAt,
+                String queueState,
+                String recoveryMessage) {
 }

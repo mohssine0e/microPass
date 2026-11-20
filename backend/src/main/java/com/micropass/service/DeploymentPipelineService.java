@@ -1,15 +1,13 @@
 package com.micropass.service;
 
 import com.micropass.common.CommandExecutor;
-import com.micropass.config.RabbitConfig;
 import com.micropass.domain.*;
-import com.micropass.service.event.DeploymentTriggerEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -33,13 +31,14 @@ public class DeploymentPipelineService {
 
     private final AppRepository appRepository;
     private final DeploymentRepository deploymentRepository;
+    private final DeploymentOutboxRepository outboxRepository;
+    private final DeploymentOutboxPublisher outboxPublisher;
     private final WorkspaceService workspaceService;
     private final GitService gitService;
     private final DockerService dockerService;
     private final PortAllocationService portAllocationService;
     private final LogStreamService logStreamService;
     private final HealthCheckService healthCheckService;
-    private final RabbitTemplate rabbitTemplate;
     private final ProxyRoutingService proxyRoutingService;
 
     // Active cancellation flags and process handles for instant killing
@@ -50,23 +49,25 @@ public class DeploymentPipelineService {
     public DeploymentPipelineService(
             AppRepository appRepository,
             DeploymentRepository deploymentRepository,
+            DeploymentOutboxRepository outboxRepository,
+            DeploymentOutboxPublisher outboxPublisher,
             WorkspaceService workspaceService,
             GitService gitService,
             DockerService dockerService,
             PortAllocationService portAllocationService,
             LogStreamService logStreamService,
             HealthCheckService healthCheckService,
-            RabbitTemplate rabbitTemplate,
             ProxyRoutingService proxyRoutingService) {
         this.appRepository = appRepository;
         this.deploymentRepository = deploymentRepository;
+        this.outboxRepository = outboxRepository;
+        this.outboxPublisher = outboxPublisher;
         this.workspaceService = workspaceService;
         this.gitService = gitService;
         this.dockerService = dockerService;
         this.portAllocationService = portAllocationService;
         this.logStreamService = logStreamService;
         this.healthCheckService = healthCheckService;
-        this.rabbitTemplate = rabbitTemplate;
         this.proxyRoutingService = proxyRoutingService;
     }
 
@@ -74,25 +75,69 @@ public class DeploymentPipelineService {
     public void recoverStaleDeployments() {
         List<Deployment> stale = deploymentRepository.findByStatusIn(ACTIVE_STATUSES);
         for (Deployment d : stale) {
+            if (d.getStatus() == DeploymentStatus.QUEUED) {
+                if (!outboxRepository.existsById(d.getId())) {
+                    outboxRepository.save(new DeploymentOutbox(d.getId()));
+                }
+                log.info("Preserving queued deployment #{} for RabbitMQ retry", d.getId());
+                continue;
+            }
             log.warn("Found stale deployment #{} in state {} on application startup. Marking as CANCELLED.", d.getId(),
                     d.getStatus());
             d.setStatus(DeploymentStatus.CANCELLED);
             d.setFinishedAt(LocalDateTime.now());
+            d.setRecoveryMessage("Deployment was interrupted by a microPass restart. Redeploy to try again.");
             String existingLogs = d.getBuildLogs() != null ? d.getBuildLogs() : "";
             d.setBuildLogs(existingLogs
                     + "\n⚠️ [RECOVERY] System was restarted while this deployment was in progress. Marked as CANCELLED.\n");
             deploymentRepository.save(d);
 
-            if (d.getContainerId() != null && !d.getContainerId().isBlank()) {
-                dockerService.stopAndRemoveContainer(d.getContainerId(), null);
+            if (d.getApp() != null) {
+                String candidate = d.getContainerId() != null && !d.getContainerId().isBlank()
+                        ? d.getContainerId()
+                        : "micropass-" + d.getApp().getName() + "-d" + d.getId();
+                if (!candidate.equals(d.getApp().getActiveContainerId())) {
+                    dockerService.stopAndRemoveContainer(candidate, null);
+                }
             }
 
             if (d.getApp() != null) {
                 workspaceService.cleanWorkspace(d.getApp().getId(), d.getId());
             }
         }
+        reconcileRuntimeState();
+        outboxPublisher.resumeAfterRecovery();
     }
 
+    private void reconcileRuntimeState() {
+        for (App app : appRepository.findAll()) {
+            String activeId = app.getActiveContainerId();
+            if (activeId == null || activeId.isBlank()) continue;
+            DockerService.ContainerState state = dockerService.inspectContainerState(activeId);
+            if (state == DockerService.ContainerState.RUNNING || state == DockerService.ContainerState.UNKNOWN) continue;
+
+            log.warn("App #{} points to missing/stopped container {}", app.getId(), activeId);
+            proxyRoutingService.deactivate(app.getId());
+            if (state == DockerService.ContainerState.STOPPED) {
+                dockerService.stopAndRemoveContainer(activeId, null);
+            }
+            app.setActiveContainerId(null);
+            app.setAllocatedPort(null);
+            app.setRecoveryMessage("The active container was missing or stopped after restart. Redeploy to restore it.");
+            appRepository.save(app);
+            deploymentRepository.findTopByAppIdAndContainerIdOrderByIdDesc(app.getId(), activeId)
+                    .ifPresent(deployment -> {
+                        deployment.setStatus(DeploymentStatus.STOPPED);
+                        deployment.setFinishedAt(LocalDateTime.now());
+                        deployment.setRecoveryMessage("The active container was missing after restart. Redeploy to restore it.");
+                        String logs = deployment.getBuildLogs() == null ? "" : deployment.getBuildLogs();
+                        deployment.setBuildLogs(logs + "\n[RECOVERY] Active container was missing after restart.\n");
+                        deploymentRepository.save(deployment);
+                    });
+        }
+    }
+
+    @Transactional
     public synchronized Deployment triggerDeployment(Long appId) {
         App app = appRepository.findById(appId)
                 .orElseThrow(() -> new IllegalArgumentException("App not found: " + appId));
@@ -106,28 +151,7 @@ public class DeploymentPipelineService {
                 .status(DeploymentStatus.QUEUED)
                 .build();
         deployment = deploymentRepository.save(deployment);
-
-        activeCancellations.put(deployment.getId(), new AtomicBoolean(false));
-        activeProcesses.put(deployment.getId(), new AtomicReference<>());
-
-        // Publish to RabbitMQ. There is intentionally no invisible local fallback:
-        // queue availability is part of the platform's production contract.
-        try {
-            DeploymentTriggerEvent event = new DeploymentTriggerEvent(deployment.getId(), app.getId(), app.getName());
-            rabbitTemplate.convertAndSend(RabbitConfig.DEPLOYMENT_EXCHANGE, RabbitConfig.DEPLOYMENT_ROUTING_KEY, event);
-            log.info("Published DeploymentTriggerEvent for deployment #{} to RabbitMQ", deployment.getId());
-        } catch (Exception e) {
-            String message = "RabbitMQ is unavailable; deployment was not queued";
-            log.error("{}: {}", message, e.getMessage());
-            deployment.setStatus(DeploymentStatus.FAILED);
-            deployment.setFinishedAt(LocalDateTime.now());
-            deployment.setBuildLogs("[ERROR] " + message + "\n");
-            deploymentRepository.save(deployment);
-            activeCancellations.remove(deployment.getId());
-            activeProcesses.remove(deployment.getId());
-            logStreamService.complete(deployment.getId(), DeploymentStatus.FAILED.name());
-            throw new DeploymentQueueUnavailableException(message, e);
-        }
+        outboxRepository.save(new DeploymentOutbox(deployment.getId()));
 
         return deployment;
     }
@@ -199,6 +223,7 @@ public class DeploymentPipelineService {
         dockerService.stopAndRemoveContainer(containerNameOrId, null);
         app.setActiveContainerId(null);
         app.setAllocatedPort(null);
+        app.setRecoveryMessage(null);
         appRepository.save(app);
 
         // The latest attempt may be FAILED while an older healthy container is still
@@ -224,7 +249,10 @@ public class DeploymentPipelineService {
         stopApp(appId);
         workspaceService.cleanAppWorkspace(appId);
         deploymentRepository.findByAppIdOrderByIdDesc(appId)
-                .forEach(deploymentRepository::delete);
+                .forEach(deployment -> {
+                    outboxRepository.deleteById(deployment.getId());
+                    deploymentRepository.delete(deployment);
+                });
         appRepository.delete(app);
     }
 
@@ -371,6 +399,7 @@ public class DeploymentPipelineService {
             routeChanged = proxyRoutingService.isEnabled();
             app.setActiveContainerId(candidateContainerId);
             app.setAllocatedPort(hostPort);
+            app.setRecoveryMessage(null);
             appRepository.save(app);
             candidatePromoted = true;
 
@@ -449,12 +478,6 @@ public class DeploymentPipelineService {
     public static class ActiveDeploymentException extends RuntimeException {
         public ActiveDeploymentException(String message) {
             super(message);
-        }
-    }
-
-    public static class DeploymentQueueUnavailableException extends RuntimeException {
-        public DeploymentQueueUnavailableException(String message, Throwable cause) {
-            super(message, cause);
         }
     }
 

@@ -1,7 +1,6 @@
 package com.micropass.web;
 
 import com.micropass.service.DeploymentPipelineService.ActiveDeploymentException;
-import com.micropass.service.DeploymentPipelineService.DeploymentQueueUnavailableException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -27,11 +26,6 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ActiveDeploymentException.class)
     public ResponseEntity<Map<String, Object>> activeDeployment(ActiveDeploymentException exception) {
         return response(HttpStatus.CONFLICT, exception.getMessage(), null);
-    }
-
-    @ExceptionHandler(DeploymentQueueUnavailableException.class)
-    public ResponseEntity<Map<String, Object>> queueUnavailable(DeploymentQueueUnavailableException exception) {
-        return response(HttpStatus.SERVICE_UNAVAILABLE, exception.getMessage(), null);
     }
 
     @ExceptionHandler(InvalidRequestException.class)

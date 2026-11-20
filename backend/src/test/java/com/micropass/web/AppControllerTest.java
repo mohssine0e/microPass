@@ -3,6 +3,7 @@ package com.micropass.web;
 import com.micropass.domain.App;
 import com.micropass.domain.AppRepository;
 import com.micropass.domain.DeploymentRepository;
+import com.micropass.domain.DeploymentOutboxRepository;
 import com.micropass.service.DeploymentPipelineService;
 import com.micropass.service.DockerService;
 import com.micropass.service.GitService;
@@ -30,6 +31,7 @@ class AppControllerTest {
         controller = new AppController(
                 appRepository,
                 mock(DeploymentRepository.class),
+                mock(DeploymentOutboxRepository.class),
                 mock(DeploymentPipelineService.class),
                 mock(LogStreamService.class),
                 mock(DockerService.class),
