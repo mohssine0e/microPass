@@ -58,7 +58,7 @@ export function LogConsoleModal({
       const line = event.data;
       setLogs((previous) => [...previous, line]);
 
-      if (line.includes('Deployment SUCCESS') || line.includes('Readiness probe PASSED')) {
+      if (line.includes('Deployment SUCCESS')) {
         setStatus('HEALTHY');
         onStatusChange?.('HEALTHY');
       } else if (line.includes('Deployment stopped and cancelled') || line.includes('[CANCELLED]')) {
@@ -176,8 +176,10 @@ export function LogConsoleModal({
           {logs.length === 0 ? (
             <div className="console-waiting">
               <span><Radio className="h-5 w-5" /></span>
-              <strong>Connecting to the deployment stream</strong>
-              <p>Historical output is replayed first, then new lines arrive live.</p>
+              <strong>{status === 'QUEUED' ? 'Waiting for the deployment worker' : 'Connecting to the deployment stream'}</strong>
+              <p>{status === 'QUEUED'
+                ? 'Your request is saved. If RabbitMQ is unavailable, microPass retries automatically.'
+                : 'Historical output is replayed first, then new lines arrive live.'}</p>
             </div>
           ) : (
             logs.map((line, index) => {

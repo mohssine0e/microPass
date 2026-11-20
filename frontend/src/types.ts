@@ -21,6 +21,7 @@ export interface App {
   latestDeployment?: Deployment;
   running?: boolean;
   stableUrl?: string;
+  recoveryMessage?: string;
 }
 
 export interface Deployment {
@@ -34,6 +35,8 @@ export interface Deployment {
   port?: number;
   startedAt?: string;
   finishedAt?: string;
+  queueState?: 'PENDING' | 'RETRYING' | 'BROKER_ACCEPTED';
+  recoveryMessage?: string;
 }
 
 export interface CreateAppForm {

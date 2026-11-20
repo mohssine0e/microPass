@@ -207,6 +207,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .pipeline-progress__labels { display: grid; grid-template-columns: repeat(4, 1fr); color: var(--faint); font-size: 7px; text-align: center; }
 .pipeline-progress__labels span:first-child { text-align: left; }
 .pipeline-progress__labels span:last-child { text-align: right; }
+.pipeline-progress__note { margin: 10px 0 0; color: #d7bb79; font-size: 9px; line-height: 1.5; }
+.application-card__recovery { margin-top: 12px; padding: 10px 12px; border: 1px solid rgba(243, 181, 95, .3); border-radius: 10px; color: #f3c78c; background: rgba(243, 181, 95, .07); font-size: 9px; line-height: 1.5; }
 
 .application-facts { margin: 18px 0 14px; display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: 13px; background: rgba(7,10,17,.25); }
 .application-fact { min-width: 0; padding: 12px; }

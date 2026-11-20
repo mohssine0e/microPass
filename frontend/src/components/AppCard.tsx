@@ -32,10 +32,16 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
   const deployment = app.latestDeployment;
   const status = getEffectiveStatus(app);
   const isBuilding = isDeploymentActive(status);
-  const statusTone = getStatusTone(status, Boolean(app.running));
+  const statusTone = !isBuilding && (app.recoveryMessage || deployment?.recoveryMessage)
+    ? 'warning' : getStatusTone(status, Boolean(app.running));
   const liveHost = window.location.hostname || 'localhost';
   const initials = app.name.slice(0, 2).toUpperCase();
   const activeStep = pipelineSteps.indexOf(status);
+  const queueLabel = deployment?.queueState === 'RETRYING'
+    ? 'Waiting for RabbitMQ · retrying automatically'
+    : deployment?.queueState === 'PENDING'
+      ? 'Saving to the deployment queue'
+      : 'Accepted by RabbitMQ · waiting for worker';
 
   const handleDeploy = async () => {
     setDeploying(true);
@@ -101,7 +107,9 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
         </div>
         <span className={`status-pill status-pill--${statusTone}`}>
           {isBuilding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <i />}
-          {getStatusLabel(status, Boolean(app.running))}
+          {status === 'QUEUED' && deployment?.queueState === 'RETRYING'
+            ? 'Waiting for broker'
+            : getStatusLabel(status, Boolean(app.running))}
         </span>
       </header>
 
@@ -109,7 +117,7 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
         <div className="pipeline-progress" aria-label={`Deployment is ${getStatusLabel(status)}`}>
           <div className="pipeline-progress__copy">
             <span>Deployment #{deployment?.id}</span>
-            <strong>{getStatusLabel(status)}</strong>
+            <strong>{status === 'QUEUED' ? queueLabel : getStatusLabel(status)}</strong>
           </div>
           <div className="pipeline-progress__track">
             {pipelineSteps.map((step, index) => (
@@ -119,6 +127,15 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
           <div className="pipeline-progress__labels">
             <span>Queue</span><span>Source</span><span>Build</span><span>Run</span>
           </div>
+          {status === 'QUEUED' && deployment?.queueState === 'RETRYING' && (
+            <p className="pipeline-progress__note">Your request is saved. Deployment resumes when RabbitMQ is available.</p>
+          )}
+        </div>
+      )}
+
+      {(app.recoveryMessage || deployment?.recoveryMessage) && (
+        <div className="application-card__recovery" role="status">
+          {app.recoveryMessage || deployment?.recoveryMessage}
         </div>
       )}
 

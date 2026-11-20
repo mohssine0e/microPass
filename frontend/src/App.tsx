@@ -37,7 +37,8 @@ function matchesFilter(app: AppType, filter: AppFilter): boolean {
   const status = getEffectiveStatus(app);
   if (filter === 'running') return Boolean(app.running);
   if (filter === 'deploying') return isDeploymentActive(status);
-  if (filter === 'attention') return status === 'FAILED' || status === 'CANCELLED';
+  if (filter === 'attention') return status === 'FAILED' || status === 'CANCELLED'
+    || Boolean(app.recoveryMessage || app.latestDeployment?.recoveryMessage);
   if (filter === 'stopped') return !app.running && !isDeploymentActive(status);
   return true;
 }
@@ -101,7 +102,8 @@ export function App() {
     const deploying = apps.filter((app) => isDeploymentActive(getEffectiveStatus(app))).length;
     const attention = apps.filter((app) => {
       const status = getEffectiveStatus(app);
-      return status === 'FAILED' || status === 'CANCELLED';
+      return status === 'FAILED' || status === 'CANCELLED'
+        || Boolean(app.recoveryMessage || app.latestDeployment?.recoveryMessage);
     }).length;
     return { running, deploying, attention };
   }, [apps]);
