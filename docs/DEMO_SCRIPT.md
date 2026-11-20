@@ -6,15 +6,22 @@ Practice until you can speak while the deployment runs.
 ## Before the interview
 
 ```bash
-docker compose up -d postgres rabbitmq
+docker compose up -d postgres rabbitmq proxy
 ./scripts/build-all.sh -DskipTests
-SPRING_PROFILES_ACTIVE=postgres java -jar backend/target/micropass-0.0.1-SNAPSHOT.jar
+MICROPASS_PROXY_ENABLED=true SPRING_PROFILES_ACTIVE=postgres \
+  java -jar backend/target/micropass-0.0.1-SNAPSHOT.jar
 ```
+
+If PostgreSQL is already mapped to another host port, set
+`MICROPASS_DATABASE_URL=jdbc:postgresql://localhost:<port>/micropass` for the
+backend command. The default is 5432.
 
 Verify:
 
 - `http://localhost:9090/` opens the React dashboard.
 - `http://localhost:15672/` opens RabbitMQ management.
+- `http://app-1.localhost:9080/` is only an example; use the Open link for the
+  actual app ID after deployment.
 - Docker is running.
 - The absolute path to `fixtures/sample-app` is ready.
 - Remove or rename an earlier `sample-app` record so the demo starts cleanly.
@@ -64,7 +71,7 @@ Point out one or two log lines instead of reading all output.
 
 ## 2:40–3:30 — Show readiness and runtime truth
 
-When the status becomes `HEALTHY`, open the sample app from its host-port link.
+When the status becomes `HEALTHY`, use **Open** to follow its stable Caddy URL.
 Optionally show:
 
 ```bash
@@ -99,13 +106,14 @@ the terminal state, and closes the SSE stream.
 docker compose stop rabbitmq
 ```
 
-Trigger a deployment. Show the visible `503` error and failed deployment, then:
+Trigger a deployment. Show the queued card changing to **Waiting for broker**.
+The request remains saved. Then:
 
 ```bash
 docker compose start rabbitmq
 ```
 
-Explain that microPass does not silently bypass its required durable queue.
+Show that publication retries and the deployment starts when RabbitMQ returns.
 
 ## 4:20–5:00 — Evidence, trade-off, and next step
 
@@ -116,9 +124,10 @@ Say:
 > and the real PostgreSQL migration with Testcontainers. CI builds React and
 > verifies it is packaged in the Spring Boot JAR.
 
-> The main limitation is that database insertion and RabbitMQ publication are a
-> dual write. My next reliability step would be a transactional outbox. For user-
-> facing routing, the next step would be a reverse proxy with stable domains.
+> The deployment and outbox event are stored in one database transaction.
+> RabbitMQ confirms publication, and a restarted publisher retries unfinished
+> events. A duplicate message is safe because the worker atomically claims the
+> queued row. The next work is deeper runtime reconciliation and app settings.
 
 Stop speaking there and invite questions.
 
@@ -126,7 +135,7 @@ Stop speaking there and invite questions.
 
 | Demonstration | What it proves | Restore action |
 |---|---|---|
-| Stop RabbitMQ before deploy | Required dependency and visible failure | `docker compose start rabbitmq` |
+| Stop RabbitMQ before deploy | Durable pending request and automatic retry | `docker compose start rabbitmq` |
 | Cancel during Git/build | Process cancellation and terminal state | Trigger a new deployment |
 | Submit `../Dockerfile` through API | Workspace boundary validation | Use `Dockerfile` |
 | Run PostgreSQL integration test | Real schema/migration evidence | Testcontainers cleans itself |

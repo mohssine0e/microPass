@@ -15,6 +15,7 @@ together.
 - React dashboard for application registration and lifecycle actions
 - Spring Boot 3.3 / Java 21 REST API and deployment worker
 - RabbitMQ durable queue, prefetch one, dead-letter queue, and ACK after processing
+- Transactional deployment outbox with confirmed RabbitMQ publication and retry
 - Atomic `QUEUED → CLONING` claim to make redelivery safe
 - PostgreSQL schema managed by Flyway, with H2 retained for lightweight local work
 - Git synchronization with incremental cache, timeout, cancellation, and process-tree cleanup
@@ -29,8 +30,9 @@ together.
 ```mermaid
 flowchart LR
     Browser[React dashboard] -->|HTTP /api| API[Spring REST API]
-    API -->|deployment state| DB[(PostgreSQL)]
-    API -->|publish event| EX[Direct exchange]
+    API -->|deployment + event| DB[(PostgreSQL)]
+    DB -->|pending event| Publisher[Outbox publisher]
+    Publisher -->|confirmed publish| EX[Direct exchange]
     EX --> Q[[Durable RabbitMQ queue]]
     Q -->|prefetch 1| Worker[Deployment worker]
     Worker -->|atomic claim| DB
@@ -44,8 +46,10 @@ flowchart LR
     Q -. rejected poison message .-> DLQ[[Dead-letter queue]]
 ```
 
-The API returns `202 Accepted` after it stores and publishes a deployment
-request. The RabbitMQ listener runs the pipeline inside the listener call, so
+The API returns `202 Accepted` after it stores a deployment request. The
+deployment and publication event are committed together; a
+publisher sends the event and retries when RabbitMQ is unavailable. The
+RabbitMQ listener runs the pipeline inside the listener call, so
 the broker acknowledges the message only after handling returns. Because a
 message can still be delivered more than once, the worker atomically changes
 the database state from `QUEUED` to `CLONING`; only one delivery can claim it.
@@ -222,8 +226,9 @@ requires that API during startup and route changes.
 
 Validation errors use structured JSON with `status`, `message`, and optional
 `fieldErrors`. A second active deployment or a stop/delete during active work
-returns `409 Conflict`. Queue publication failure returns `503 Service
-Unavailable` and marks the deployment failed.
+returns `409 Conflict`. A broker outage leaves the request queued for automatic
+retry. Deployment responses include `queueState` while the request is queued:
+`PENDING`, `RETRYING`, or `BROKER_ACCEPTED`.
 
 ## Important configuration
 
@@ -288,11 +293,13 @@ multi-tenant service.
 - Repository code and Dockerfiles must be trusted; Docker daemon access is effectively host-level control
 - Stable URLs require the optional local Caddy proxy; direct host-port URLs can still change on replacement
 - One worker consumes one deployment at a time; locks and SSE buffers are in one JVM
-- Database creation and RabbitMQ publication form a dual write; a transactional outbox is a future reliability improvement
+- A crash after RabbitMQ accepts an event but before the outbox is marked processed can send it again; the worker's atomic claim makes this safe
 - Port probing cannot reserve a socket atomically through the later `docker run`; the single worker greatly reduces but does not mathematically eliminate that race
 - Build logs are stored in the database and a bounded in-memory replay buffer, not an external log system
-- Startup recovery marks interrupted deployments cancelled; it does not yet reconcile every possible Docker/database disagreement
+- Startup recovery retains queued requests, cancels interrupted work, and clears active records for missing/stopped Docker containers; it does not discover every orphan container
 - Generated PHP and Node Dockerfiles are convenience templates, not production buildpacks
+
+See the [post-v0.1 plan](docs/NEXT_STEPS.md) for the next product and frontend milestones.
 
 These limits are deliberate. The next major engineering step should be chosen
 from an observed constraint, not added only to collect technologies.

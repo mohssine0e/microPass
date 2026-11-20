@@ -28,7 +28,9 @@ dead-letter exchange and queue retain poison messages rejected by the listener.
 - Duplicate delivery is expected and made harmless at the application layer.
 - RabbitMQ becomes a required runtime dependency.
 - Business failures are persisted as `FAILED` and normally ACKed; the DLQ is for unhandled/poison messages, not every failed build.
-- The database insert and message publish remain a dual write. A transactional outbox is the next reliability step if crash-gap recovery is required.
+- Since the post-v0.1 reliability update, the deployment row and outbox event are
+  stored together. A publisher retries pending events and waits for a broker
+  confirm. The worker's conditional state claim still protects duplicate sends.
 
 ## Alternatives considered
 

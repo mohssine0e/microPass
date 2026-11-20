@@ -33,6 +33,7 @@ flowchart TB
     subgraph Spring[Spring Boot modular monolith]
       Controller[REST controllers]
       Pipeline[DeploymentPipelineService]
+      Publisher[DeploymentOutboxPublisher]
       Worker[DeploymentWorker]
       GitService[GitService]
       DockerService[DockerService]
@@ -52,7 +53,8 @@ flowchart TB
     Controller --> Pipeline
     Pipeline --> Repositories
     Repositories --> Postgres
-    Pipeline -->|publish| Rabbit
+    Repositories -->|pending event| Publisher
+    Publisher -->|confirmed publish| Rabbit
     Rabbit -->|deliver| Worker
     Worker --> Pipeline
     Pipeline --> GitService
@@ -73,6 +75,7 @@ flowchart TB
 | PostgreSQL | Durable application and deployment state | Git, Docker, or RabbitMQ atomicity |
 | RabbitMQ | Buffer and deliver deployment events | Business idempotency or final deployment state |
 | `DeploymentWorker` | Consume a queued event inside the listener call | Pipeline rules |
+| `DeploymentOutboxPublisher` | Retry pending events and await RabbitMQ confirms | Git/Docker deployment work |
 | `DeploymentPipelineService` | Coordinate state, cancellation, Git, Docker, health, and promotion | Low-level command parsing |
 | `CommandExecutor` | Run a process, drain output, enforce timeout/cancellation, kill descendants | Business meaning of an exit code |
 | Docker | Build images and run constrained containers | Desired-state database records |
@@ -95,9 +98,11 @@ sequenceDiagram
 
     User->>UI: Click Deploy
     UI->>API: POST /api/apps/{id}/deploy
-    API->>DB: Insert deployment as QUEUED
-    API->>MQ: Publish deployment event
+    API->>DB: Insert QUEUED deployment and outbox event atomically
     API-->>UI: 202 Accepted + deployment id
+    DB->>Publisher: Read pending outbox event
+    Publisher->>MQ: Publish and wait for broker confirm
+    Publisher->>DB: Mark event processed
     UI->>API: Open SSE log stream
     MQ->>Worker: Deliver event (unacknowledged)
     Worker->>DB: UPDATE only if status is QUEUED
@@ -129,14 +134,14 @@ sequenceDiagram
 container exists or passed readiness. The deployment resource and SSE stream
 are how the client observes the later result.
 
-### The database/RabbitMQ dual write
+### Durable request publication
 
-The API first inserts a deployment row and then publishes an event. PostgreSQL
-and RabbitMQ do not share one transaction. If the process crashes between those
-operations, a `QUEUED` row may exist without a message. v0.1 reports normal
-publish failures and marks the row `FAILED`, but a sudden process crash can
-still create the gap. A transactional outbox is the planned solution when this
-failure becomes important enough to justify another mechanism.
+The API commits the deployment row and its outbox event in one database
+transaction. A scheduled publisher sends pending events to RabbitMQ and waits
+for a broker confirm. A broker outage leaves the deployment `QUEUED` and visible
+as retrying in React; restart resumes publication. A crash after broker confirm
+but before marking the event processed may publish twice. The worker's atomic
+`QUEUED → CLONING` claim makes the second delivery harmless.
 
 ## Deployment state machine
 
@@ -144,7 +149,7 @@ failure becomes important enough to justify another mechanism.
 stateDiagram-v2
     [*] --> QUEUED
     QUEUED --> CLONING: atomic worker claim
-    QUEUED --> CANCELLED: user or startup recovery
+    QUEUED --> CANCELLED: user
     CLONING --> BUILDING: source synchronized
     CLONING --> CANCELLED
     CLONING --> FAILED
@@ -239,12 +244,12 @@ instead of silently changing production tables.
 
 | Failure | Detection | Current response | Remaining limitation |
 |---|---|---|---|
-| RabbitMQ unavailable during publish | `RabbitTemplate` throws | Mark `FAILED`, return `503` | Sudden crash in the dual-write gap needs an outbox |
+| RabbitMQ unavailable during publish | Publisher fails or confirm times out | Keep `QUEUED`, show retrying, publish on a later tick | Broker access is still required to run the pipeline |
 | Duplicate queue delivery | Atomic state transition returns zero | Skip safely | External effects after a crash may need deeper reconciliation |
 | Git/build timeout | Timed wait expires | Kill process tree, mark `FAILED` | Fixed timeouts are not per-app policies |
 | User cancellation | Shared flag plus process handle | Kill process tree, persist `CANCELLED`, close SSE | Docker build cancellation depends on CLI termination behavior |
 | Candidate does not become ready | Probe attempts exhausted | Remove candidate, mark `FAILED`, retain old app | Only root-path HTTP readiness is configurable today |
-| JVM restart during active state | Startup query finds active records | Mark `CANCELLED`, remove known candidate | Does not discover every orphan container by labels |
+| JVM restart during active state | Startup query finds active records | Retain queued; cancel interrupted work and remove known candidate | Does not discover every orphan container by labels |
 | Browser disconnect | SSE send fails/completes | Remove emitter; deployment continues | No external multi-node event bus |
 
 ## Security model

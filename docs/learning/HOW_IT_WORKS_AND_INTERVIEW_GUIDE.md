@@ -34,4 +34,5 @@ explicit final event to React.
 - RabbitMQ provides at-least-once delivery; the atomic state transition provides application idempotency.
 - Virtual threads make blocking work cheaper; they do not provide durable job delivery.
 - A database transaction cannot roll back Git, RabbitMQ, or Docker side effects.
-- v0.1 provides safe replacement, not stable-domain zero-downtime routing.
+- Safe replacement protects the old container; optional Caddy routing supplies
+  a stable local URL after the new candidate passes readiness.

@@ -1,5 +1,10 @@
 # microPass: Minimum Viable Product (MVP) Specification
 
+> Historical prototype proposal. The implemented v0.1 uses React, RabbitMQ,
+> PostgreSQL/Flyway, safe candidate replacement, and optional Caddy routing.
+> See [README](../README.md), [Architecture](ARCHITECTURE.md), and
+> [Post-v0.1 plan](NEXT_STEPS.md) for current behavior and upcoming work.
+
 ## 1. Problem and Solution
 
 ### The Problem
@@ -122,4 +127,3 @@ The MVP will be considered complete when the following measurable criteria are m
 | **Security of Untrusted Repositories** | Malicious build scripts (`pom.xml`, `package.json`, `Dockerfile`) could access host files or Docker socket. | Restrict MVP usage strictly to developer's own repositories. Isolate builds inside transient Docker containers rather than executing raw bash scripts directly on the host OS. |
 | **Docker Socket Security** | Exposing `/var/run/docker.sock` to the app gives root-equivalent host access. | Keep microPass running as a standard host process or rootless Docker container where possible. |
 | **Scope Creep** | Adding features like distributed nodes, Traefik, or multi-user auth early will derail completion. | Maintain strict adhesion to the Modular Monolith architecture; treat non-MVP items as distinct post-MVP phases. |
-

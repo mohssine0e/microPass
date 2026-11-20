@@ -139,7 +139,8 @@ producer → exchange → routing key → queue → consumer → ACK
 - [ ] Find the listener and prove no detached thread is started from it.
 - [ ] Run the duplicate-delivery test.
 - [ ] Trigger a second deployment while one is active and observe `409 Conflict`.
-- [ ] Stop RabbitMQ, trigger a deployment, observe `503`, then start RabbitMQ again.
+- [ ] Stop RabbitMQ, trigger a deployment, observe the queued retry state, then
+  start RabbitMQ and watch the request continue automatically.
 
 ### Explain aloud
 
@@ -161,7 +162,7 @@ When the queue rejects or dead-letters an unhandled/poison delivery. A normal
 application build failure is caught, saved as `FAILED`, and ACKed; it is not sent
 to the DLQ merely because the deployed code failed.
 
-## Day 4 — PostgreSQL, Flyway, transactions, and dual writes
+## Day 4 — PostgreSQL, Flyway, transactions, and the outbox
 
 ### Mental model
 
@@ -175,7 +176,9 @@ to the DLQ merely because the deployed code failed.
 
 - [ADR 03](../decisions/03-postgresql-and-flyway.md)
 - `App.java` and `Deployment.java`
-- `V1__create_micropass_schema.sql`
+- `V1__create_micropass_schema.sql`, `V2__deployment_outbox.sql`, and
+  `V3__app_recovery_message.sql`
+- `DeploymentOutboxPublisher.java`
 - `application-postgres.properties`
 - `AppRepositoryPostgresIntegrationTest.java`
 - Study topic: **PostgreSQL and transactions**
@@ -187,7 +190,8 @@ to the DLQ merely because the deployed code failed.
 - [ ] Run the PostgreSQL Testcontainers integration test.
 - [ ] Match every entity field to its SQL column.
 - [ ] Find the foreign key and indexes and explain their purpose.
-- [ ] Describe the crash window between inserting `QUEUED` and publishing to RabbitMQ.
+- [ ] Explain how the outbox closes the crash window between inserting `QUEUED`
+  and publishing to RabbitMQ, and why duplicate messages can still occur.
 
 ### Explain aloud
 
@@ -202,11 +206,12 @@ to the DLQ merely because the deployed code failed.
 H2 is convenient and embedded; PostgreSQL is the production-like server
 database. Passing H2 tests does not prove PostgreSQL SQL, types, or migrations.
 
-**What would a transactional outbox change?**
+**What does the transactional outbox change?**
 
-The API would commit the deployment and an outbox row in one database
-transaction. A relay would publish outbox rows to RabbitMQ and mark them sent,
-closing the sudden-crash gap between database insert and broker publish.
+The API commits the deployment and an outbox row in one database transaction.
+The publisher sends pending rows to RabbitMQ, waits for a broker confirm, and
+retries after failure or restart. A crash after confirmation may cause another
+send, which the worker's atomic claim safely skips.
 
 ## Day 5 — Docker, networking, health, and safe replacement
 
@@ -248,8 +253,8 @@ closing the sudden-crash gap between database insert and broker publish.
 **Is this zero downtime?**
 
 It is safe replacement because the known-good container survives candidate
-failure. It is not stable-URL zero downtime because there is no reverse proxy
-atomically switching a fixed domain or port.
+failure. Optional Caddy routing provides a stable local URL after readiness,
+but in-flight requests on the retired container may still end.
 
 **Why is port probing not a perfect reservation?**
 
@@ -349,7 +354,7 @@ Use this order:
 - [ ] I can draw the system without looking.
 - [ ] I can explain RabbitMQ versus virtual threads.
 - [ ] I can explain at-least-once delivery and the atomic claim.
-- [ ] I can explain PostgreSQL transactions and the dual-write limitation.
+- [ ] I can explain PostgreSQL transactions, outbox retry, and duplicate delivery.
 - [ ] I can explain image, container, ports, readiness, and safe replacement.
 - [ ] I can explain how cancellation kills a process tree.
 - [ ] I can compare SSE, polling, and WebSockets.

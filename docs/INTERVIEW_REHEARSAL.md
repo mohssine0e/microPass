@@ -41,9 +41,9 @@ alternative, and one failure mode.
 > HTTP 2xx or 3xx promotes it, so a failed candidate leaves the old container
 > running. Logs stream through SSE and end with an explicit terminal event.
 >
-> The main deliberate limitations are one trusted host, no authentication or
-> reverse proxy, and a database/RabbitMQ dual write. The next reliability step
-> would be an outbox; stable domains would require a proxy routing layer.
+> The main deliberate limits are one trusted host and no authentication or
+> public ingress. A transactional outbox and optional Caddy proxy provide
+> durable queue publication and stable local URLs.
 
 ## Five-minute technical structure
 
@@ -125,13 +125,12 @@ as a poison message that the listener cannot handle. A normal application build
 failure is a valid business outcome: microPass records `FAILED` and returns from
 the listener, so that message is normally ACKed instead of dead-lettered.
 
-### 9. What is the database/RabbitMQ dual-write problem?
+### 9. How does the outbox close the database/RabbitMQ crash gap?
 
-The deployment row and RabbitMQ event are written to independent systems. No
-single local transaction covers both. A sudden crash after the row commits but
-before publication can leave queued state without a message. A transactional
-outbox would store the event beside the deployment in one transaction and let a
-separate relay publish it reliably.
+The deployment row and outbox event share one PostgreSQL transaction. A separate
+publisher reads pending events and waits for RabbitMQ confirmation. After a
+crash, it retries unfinished events. A crash after the confirm may cause another
+send, so the worker's atomic `QUEUED → CLONING` claim remains necessary.
 
 ### 10. Why PostgreSQL when H2 already worked?
 
@@ -173,8 +172,9 @@ The old container stays active while a uniquely named candidate starts on a
 free port. microPass accepts only HTTP 2xx/3xx. On success it stores the candidate
 as active and removes the old container. On failure it removes the candidate.
 
-**Caution:** Call it safe replacement, not fixed-endpoint zero downtime. There
-is no reverse proxy switching one stable domain or port.
+**Caution:** Call it safe replacement. Optional Caddy routing supplies a stable
+local URL after readiness, but requests in flight on the retired container may
+still end when it is removed.
 
 ### 16. Is host-port allocation race-free?
 
@@ -262,8 +262,9 @@ A strong answer can use subprocess cancellation or safe replacement:
 
 Answer with a trigger, not a technology wishlist:
 
-- **Transactional outbox** when queued rows without messages must be recovered automatically.
-- **Reverse proxy and domains** when users need stable URLs and routing switches.
+- **Deeper Docker reconciliation** when unattended restarts reveal orphaned containers.
+- **Per-app configuration and runtime logs** when real apps require diagnosis.
+- **Public domains and TLS** when remote access is an explicit product goal.
 - **Authentication/authorization/secrets** before more than one trusted operator uses it.
 - **Metrics and reconciliation** when operating unattended becomes important.
 - **Distributed scheduling** only when workloads span multiple hosts.
@@ -329,7 +330,7 @@ A strong answer scores 8–10 without running longer than the interviewer needs.
 - [ ] Give the 30-second explanation without notes.
 - [ ] Draw the sequence and state machine.
 - [ ] Explain RabbitMQ ACK plus duplicate delivery.
-- [ ] Explain the dual write and outbox.
+- [ ] Explain how the outbox avoids a lost queued request and why duplicates are still possible.
 - [ ] Explain candidate promotion and its non-zero-downtime limitation.
 - [ ] Show one unit test and the PostgreSQL integration test.
 - [ ] State the trusted-code security boundary.
