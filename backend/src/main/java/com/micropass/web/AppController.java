@@ -1,6 +1,8 @@
 package com.micropass.web;
 
 import com.micropass.domain.App;
+import com.micropass.domain.AppEnvironmentVariable;
+import com.micropass.domain.AppEnvironmentVariableRepository;
 import com.micropass.domain.AppRepository;
 import com.micropass.domain.Deployment;
 import com.micropass.domain.DeploymentRepository;
@@ -39,6 +41,7 @@ public class AppController {
     private final DockerService dockerService;
     private final com.micropass.service.GitService gitService;
     private final ProxyRoutingService proxyRoutingService;
+    private final AppEnvironmentVariableRepository envVarRepository;
 
     public AppController(
             AppRepository appRepository,
@@ -49,6 +52,21 @@ public class AppController {
             DockerService dockerService,
             com.micropass.service.GitService gitService,
             ProxyRoutingService proxyRoutingService) {
+        this(appRepository, deploymentRepository, outboxRepository, pipelineService,
+                logStreamService, dockerService, gitService, proxyRoutingService, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AppController(
+            AppRepository appRepository,
+            DeploymentRepository deploymentRepository,
+            DeploymentOutboxRepository outboxRepository,
+            DeploymentPipelineService pipelineService,
+            LogStreamService logStreamService,
+            DockerService dockerService,
+            com.micropass.service.GitService gitService,
+            ProxyRoutingService proxyRoutingService,
+            AppEnvironmentVariableRepository envVarRepository) {
         this.appRepository = appRepository;
         this.deploymentRepository = deploymentRepository;
         this.outboxRepository = outboxRepository;
@@ -57,6 +75,7 @@ public class AppController {
         this.dockerService = dockerService;
         this.gitService = gitService;
         this.proxyRoutingService = proxyRoutingService;
+        this.envVarRepository = envVarRepository;
     }
 
     public record CreateAppRequest(
@@ -226,5 +245,107 @@ public class AppController {
                 deployment.getStatus() == com.micropass.domain.DeploymentStatus.STOPPED;
 
         return logStreamService.subscribe(id, deployment.getBuildLogs(), isTerminal);
+    }
+
+    public static final String SECRET_MASK = "••••••••";
+
+    public record EnvironmentVariableDto(
+            Long id,
+            @NotBlank String key,
+            String value,
+            boolean isSecret,
+            java.time.LocalDateTime updatedAt
+    ) {}
+
+    public record SaveEnvironmentVariablesRequest(
+            List<EnvironmentVariableDto> variables
+    ) {}
+
+    public record RuntimeLogsResponse(
+            String containerId,
+            boolean running,
+            String logs
+    ) {}
+
+    @GetMapping("/apps/{id}/env")
+    public ResponseEntity<List<EnvironmentVariableDto>> getAppEnvironmentVariables(@PathVariable Long id) {
+        if (!appRepository.existsById(id)) {
+            return ResponseEntity.notFound().build();
+        }
+        List<EnvironmentVariableDto> list = envVarRepository.findByAppIdOrderByKeyAsc(id).stream()
+                .map(v -> new EnvironmentVariableDto(
+                        v.getId(),
+                        v.getKey(),
+                        v.isSecret() ? SECRET_MASK : v.getValue(),
+                        v.isSecret(),
+                        v.getUpdatedAt()
+                ))
+                .toList();
+        return ResponseEntity.ok(list);
+    }
+
+    @PutMapping("/apps/{id}/env")
+    @org.springframework.transaction.annotation.Transactional
+    public ResponseEntity<List<EnvironmentVariableDto>> saveAppEnvironmentVariables(
+            @PathVariable Long id,
+            @RequestBody @Valid SaveEnvironmentVariablesRequest request) {
+        App app = appRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("App not found: " + id));
+
+        List<EnvironmentVariableDto> incoming = request.variables() != null ? request.variables() : List.of();
+        java.util.Set<String> incomingKeys = new java.util.HashSet<>();
+
+        for (EnvironmentVariableDto dto : incoming) {
+            String key = dto.key().trim();
+            if (key.isBlank()) continue;
+            incomingKeys.add(key);
+
+            var existing = envVarRepository.findByAppIdAndKey(id, key);
+            if (existing.isPresent()) {
+                AppEnvironmentVariable var = existing.get();
+                if (!(var.isSecret() && SECRET_MASK.equals(dto.value()))) {
+                    var.setValue(dto.value() != null ? dto.value() : "");
+                }
+                var.setSecret(dto.isSecret());
+                envVarRepository.save(var);
+            } else {
+                String val = (dto.isSecret() && SECRET_MASK.equals(dto.value())) ? "" : (dto.value() != null ? dto.value() : "");
+                AppEnvironmentVariable var = new AppEnvironmentVariable(app, key, val, dto.isSecret());
+                envVarRepository.save(var);
+            }
+        }
+
+        List<AppEnvironmentVariable> current = envVarRepository.findByAppIdOrderByKeyAsc(id);
+        for (AppEnvironmentVariable v : current) {
+            if (!incomingKeys.contains(v.getKey())) {
+                envVarRepository.delete(v);
+            }
+        }
+
+        return getAppEnvironmentVariables(id);
+    }
+
+    @DeleteMapping("/apps/{id}/env/{key}")
+    @org.springframework.transaction.annotation.Transactional
+    public ResponseEntity<Void> deleteAppEnvironmentVariable(@PathVariable Long id, @PathVariable String key) {
+        envVarRepository.deleteByAppIdAndKey(id, key);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/apps/{id}/runtime-logs")
+    public ResponseEntity<RuntimeLogsResponse> getRuntimeLogs(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "200") int tail) {
+        App app = appRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("App not found: " + id));
+
+        String containerId = app.getActiveContainerId();
+        if (containerId == null || containerId.isBlank()) {
+            return ResponseEntity.ok(new RuntimeLogsResponse(null, false, "No active container running for this application."));
+        }
+
+        boolean running = dockerService.isContainerRunning(containerId);
+        String logs = dockerService.getContainerLogs(containerId, tail);
+        return ResponseEntity.ok(new RuntimeLogsResponse(containerId, running, logs));
     }
 }

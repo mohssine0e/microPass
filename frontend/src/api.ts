@@ -1,4 +1,4 @@
-import { App, Deployment, CreateAppForm } from './types';
+import { App, Deployment, CreateAppForm, EnvironmentVariable, RuntimeLogs } from './types';
 
 const configuredApiBase = import.meta.env.VITE_API_BASE?.replace(/\/$/, '');
 const API_BASE = configuredApiBase || '/api';
@@ -93,4 +93,33 @@ export async function fetchBranches(gitUrl: string): Promise<string[]> {
 
 export function getStreamUrl(deploymentId: number): string {
   return `${API_BASE}/deployments/${deploymentId}/logs/stream`;
+}
+
+export async function fetchAppEnv(appId: number): Promise<EnvironmentVariable[]> {
+  const res = await fetch(`${API_BASE}/apps/${appId}/env`);
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to fetch environment variables'));
+  return res.json();
+}
+
+export async function saveAppEnv(appId: number, variables: EnvironmentVariable[]): Promise<EnvironmentVariable[]> {
+  const res = await fetch(`${API_BASE}/apps/${appId}/env`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ variables }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to save environment variables'));
+  return res.json();
+}
+
+export async function deleteAppEnv(appId: number, key: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/apps/${appId}/env/${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to delete environment variable'));
+}
+
+export async function fetchRuntimeLogs(appId: number, tail = 200): Promise<RuntimeLogs> {
+  const res = await fetch(`${API_BASE}/apps/${appId}/runtime-logs?tail=${tail}`);
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to fetch runtime container logs'));
+  return res.json();
 }

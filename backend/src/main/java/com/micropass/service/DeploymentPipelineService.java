@@ -40,6 +40,7 @@ public class DeploymentPipelineService {
     private final LogStreamService logStreamService;
     private final HealthCheckService healthCheckService;
     private final ProxyRoutingService proxyRoutingService;
+    private final AppEnvironmentVariableRepository appEnvironmentVariableRepository;
 
     // Active cancellation flags and process handles for instant killing
     private final Map<Long, AtomicBoolean> activeCancellations = new ConcurrentHashMap<>();
@@ -58,6 +59,25 @@ public class DeploymentPipelineService {
             LogStreamService logStreamService,
             HealthCheckService healthCheckService,
             ProxyRoutingService proxyRoutingService) {
+        this(appRepository, deploymentRepository, outboxRepository, outboxPublisher,
+                workspaceService, gitService, dockerService, portAllocationService,
+                logStreamService, healthCheckService, proxyRoutingService, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DeploymentPipelineService(
+            AppRepository appRepository,
+            DeploymentRepository deploymentRepository,
+            DeploymentOutboxRepository outboxRepository,
+            DeploymentOutboxPublisher outboxPublisher,
+            WorkspaceService workspaceService,
+            GitService gitService,
+            DockerService dockerService,
+            PortAllocationService portAllocationService,
+            LogStreamService logStreamService,
+            HealthCheckService healthCheckService,
+            ProxyRoutingService proxyRoutingService,
+            AppEnvironmentVariableRepository appEnvironmentVariableRepository) {
         this.appRepository = appRepository;
         this.deploymentRepository = deploymentRepository;
         this.outboxRepository = outboxRepository;
@@ -69,6 +89,7 @@ public class DeploymentPipelineService {
         this.logStreamService = logStreamService;
         this.healthCheckService = healthCheckService;
         this.proxyRoutingService = proxyRoutingService;
+        this.appEnvironmentVariableRepository = appEnvironmentVariableRepository;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -353,12 +374,27 @@ public class DeploymentPipelineService {
 
             autoLog(deployment, logBuffer, ">>> STEP 4/5: Launching Docker container...");
             candidateContainerName = "micropass-" + app.getName() + "-d" + deploymentId;
-            DockerService.DockerRunResult runResult = dockerService.runContainer(
-                    buildResult.imageTag(),
-                    candidateContainerName,
-                    hostPort,
-                    containerPort,
-                    line -> autoLog(pipelineDeployment, logBuffer, "[DOCKER-RUN] " + line));
+            java.util.Map<String, String> envVars = appEnvironmentVariableRepository != null
+                    ? appEnvironmentVariableRepository.findByAppIdOrderByKeyAsc(app.getId()).stream()
+                            .collect(java.util.stream.Collectors.toMap(
+                                    AppEnvironmentVariable::getKey,
+                                    AppEnvironmentVariable::getValue,
+                                    (existing, replace) -> replace))
+                    : java.util.Map.of();
+            DockerService.DockerRunResult runResult = (envVars != null && !envVars.isEmpty())
+                    ? dockerService.runContainer(
+                            buildResult.imageTag(),
+                            candidateContainerName,
+                            hostPort,
+                            containerPort,
+                            envVars,
+                            line -> autoLog(pipelineDeployment, logBuffer, "[DOCKER-RUN] " + line))
+                    : dockerService.runContainer(
+                            buildResult.imageTag(),
+                            candidateContainerName,
+                            hostPort,
+                            containerPort,
+                            line -> autoLog(pipelineDeployment, logBuffer, "[DOCKER-RUN] " + line));
 
             if (!runResult.success()) {
                 checkCancelled(cancellationFlag);

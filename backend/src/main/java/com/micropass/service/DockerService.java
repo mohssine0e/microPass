@@ -112,22 +112,35 @@ public class DockerService {
     }
 
     public DockerRunResult runContainer(String fullImageTag, String containerName, int hostPort, int containerPort, Consumer<String> logConsumer) {
+        return runContainer(fullImageTag, containerName, hostPort, containerPort, java.util.Map.of(), logConsumer);
+    }
+
+    public DockerRunResult runContainer(String fullImageTag, String containerName, int hostPort, int containerPort, java.util.Map<String, String> envVars, Consumer<String> logConsumer) {
         logConsumer.accept(String.format("Starting container '%s' on port %d (mapping to container port %d)...",
                 containerName, hostPort, containerPort));
 
         // Stop and remove any prior container with the same name if exists
         stopAndRemoveContainer(containerName, logConsumer);
 
-        List<String> runCmd = List.of(
+        java.util.List<String> runCmd = new java.util.ArrayList<>(java.util.List.of(
                 "docker", "run", "-d",
                 "--name", containerName,
                 "-p", hostPort + ":" + containerPort,
                 "--memory", memoryLimit,
                 "--cpus", cpuLimit,
                 "--pids-limit", String.valueOf(pidsLimit),
-                "--restart", "unless-stopped",
-                fullImageTag
-        );
+                "--restart", "unless-stopped"
+        ));
+
+        if (envVars != null && !envVars.isEmpty()) {
+            envVars.forEach((k, v) -> {
+                runCmd.add("-e");
+                runCmd.add(k + "=" + v);
+            });
+            logConsumer.accept(String.format(">>> Injected %d environment variable(s) into container.", envVars.size()));
+        }
+
+        runCmd.add(fullImageTag);
 
         CommandExecutor.ExecutionResult result = CommandExecutor.execute(runCmd, null, logConsumer);
         if (result.exitCode() != 0) {
@@ -138,6 +151,14 @@ public class DockerService {
         String containerId = result.output().trim();
         logConsumer.accept("Container started successfully! ID: " + containerId.substring(0, Math.min(12, containerId.length())));
         return new DockerRunResult(true, containerId, result.output());
+    }
+
+    public String getContainerLogs(String containerNameOrId, int tailLines) {
+        if (containerNameOrId == null || containerNameOrId.isBlank()) return "";
+        int lines = tailLines > 0 ? tailLines : 200;
+        java.util.List<String> logCmd = java.util.List.of("docker", "logs", "--tail", String.valueOf(lines), containerNameOrId);
+        CommandExecutor.ExecutionResult result = CommandExecutor.execute(logCmd, null, null);
+        return result.output();
     }
 
     public void stopAndRemoveContainer(String containerNameOrId, Consumer<String> logConsumer) {

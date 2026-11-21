@@ -60,12 +60,12 @@ the database record intact for a later check.
 
 ## Milestone 4 — Product use on one trusted machine
 
-- [ ] Add per-app environment configuration with a clear distinction between
+- [x] Add per-app environment configuration with a clear distinction between
   ordinary variables and secrets. Design secret storage before accepting secrets.
-- [ ] Make runtime container logs available separately from deployment build logs.
+- [x] Make runtime container logs available separately from deployment build logs.
 - [x] Show deployment history and earlier recovery notes in React, with links to
   each run's logs.
-- [ ] Improve React for future configuration editing and runtime logs, with
+- [x] Improve React for future configuration editing and runtime logs, with
   useful validation, empty, error, and loading states.
 - [ ] Run a real app repeatedly for a week and record operational friction.
 

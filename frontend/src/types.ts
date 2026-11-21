@@ -46,3 +46,17 @@ export interface CreateAppForm {
   dockerfilePath: string;
   targetPort: number;
 }
+
+export interface EnvironmentVariable {
+  id?: number;
+  key: string;
+  value: string;
+  isSecret: boolean;
+  updatedAt?: string;
+}
+
+export interface RuntimeLogs {
+  containerId: string | null;
+  running: boolean;
+  logs: string;
+}

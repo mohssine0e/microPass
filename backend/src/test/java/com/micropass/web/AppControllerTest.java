@@ -1,6 +1,8 @@
 package com.micropass.web;
 
 import com.micropass.domain.App;
+import com.micropass.domain.AppEnvironmentVariable;
+import com.micropass.domain.AppEnvironmentVariableRepository;
 import com.micropass.domain.AppRepository;
 import com.micropass.domain.DeploymentRepository;
 import com.micropass.domain.DeploymentOutboxRepository;
@@ -22,11 +24,15 @@ import static org.mockito.Mockito.when;
 class AppControllerTest {
 
     private AppRepository appRepository;
+    private AppEnvironmentVariableRepository envVarRepository;
+    private DockerService dockerService;
     private AppController controller;
 
     @BeforeEach
     void setUp() {
         appRepository = mock(AppRepository.class);
+        envVarRepository = mock(AppEnvironmentVariableRepository.class);
+        dockerService = mock(DockerService.class);
         when(appRepository.save(any(App.class))).thenAnswer(invocation -> invocation.getArgument(0));
         controller = new AppController(
                 appRepository,
@@ -34,9 +40,10 @@ class AppControllerTest {
                 mock(DeploymentOutboxRepository.class),
                 mock(DeploymentPipelineService.class),
                 mock(LogStreamService.class),
-                mock(DockerService.class),
+                dockerService,
                 mock(GitService.class),
-                mock(ProxyRoutingService.class));
+                mock(ProxyRoutingService.class),
+                envVarRepository);
     }
 
     @Test
@@ -60,5 +67,37 @@ class AppControllerTest {
         org.mockito.Mockito.verify(appRepository).save(captor.capture());
         assertThat(captor.getValue().getName()).isEqualTo("demo");
         assertThat(captor.getValue().getDockerfilePath()).isEqualTo("Dockerfile");
+    }
+
+    @Test
+    void getAppEnvironmentVariables_masksSecretValues() {
+        App app = new App(1L, "demo", "https://example.test", "main", "Dockerfile", 80, 9100, "cid-1", null);
+        when(appRepository.existsById(1L)).thenReturn(true);
+        AppEnvironmentVariable ordinary = new AppEnvironmentVariable(app, "PORT", "8080", false);
+        AppEnvironmentVariable secret = new AppEnvironmentVariable(app, "DB_PASS", "super-secret-pw", true);
+        when(envVarRepository.findByAppIdOrderByKeyAsc(1L)).thenReturn(java.util.List.of(ordinary, secret));
+
+        var response = controller.getAppEnvironmentVariables(1L);
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(response.getBody()).hasSize(2);
+        assertThat(response.getBody().get(0).value()).isEqualTo("8080");
+        assertThat(response.getBody().get(1).value()).isEqualTo("••••••••");
+        assertThat(response.getBody().get(1).isSecret()).isTrue();
+    }
+
+    @Test
+    void getRuntimeLogs_returnsContainerLogsWhenRunning() {
+        App app = new App(1L, "demo", "https://example.test", "main", "Dockerfile", 80, 9100, "cid-123", null);
+        when(appRepository.findById(1L)).thenReturn(java.util.Optional.of(app));
+        when(dockerService.isContainerRunning("cid-123")).thenReturn(true);
+        when(dockerService.getContainerLogs("cid-123", 50)).thenReturn("Server started on port 80");
+
+        var response = controller.getRuntimeLogs(1L, 50);
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(response.getBody().running()).isTrue();
+        assertThat(response.getBody().containerId()).isEqualTo("cid-123");
+        assertThat(response.getBody().logs()).contains("Server started on port 80");
     }
 }

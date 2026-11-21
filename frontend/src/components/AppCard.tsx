@@ -11,10 +11,14 @@ import {
   Square,
   Terminal,
   Trash2,
+  Key,
+  Activity,
 } from 'lucide-react';
 import type { App, DeploymentStatus } from '../types';
 import { deleteApp, stopApp, triggerDeploy } from '../api';
 import { DeploymentHistoryModal } from './DeploymentHistoryModal';
+import { EnvironmentModal } from './EnvironmentModal';
+import { RuntimeLogsModal } from './RuntimeLogsModal';
 import { getEffectiveStatus, getStatusLabel, getStatusTone, isDeploymentActive } from '../status';
 
 interface AppCardProps {
@@ -31,6 +35,8 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
   const [stopping, setStopping] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showEnv, setShowEnv] = useState(false);
+  const [showRuntimeLogs, setShowRuntimeLogs] = useState(false);
 
   const deployment = app.latestDeployment;
   const status = getEffectiveStatus(app);
@@ -201,6 +207,28 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
           </button>
         )}
 
+        <button
+          type="button"
+          onClick={() => setShowEnv(true)}
+          className="button button--secondary application-card__logs"
+          title="Configure environment variables"
+        >
+          <Key className="h-4 w-4 text-amber-400" />
+          <span>Config</span>
+        </button>
+
+        {app.activeContainerId && (
+          <button
+            type="button"
+            onClick={() => setShowRuntimeLogs(true)}
+            className="button button--secondary application-card__logs"
+            title="Inspect live container runtime logs"
+          >
+            <Activity className="h-4 w-4 text-emerald-400" />
+            <span>Runtime</span>
+          </button>
+        )}
+
         {app.running && (
           <button
             type="button"
@@ -234,6 +262,20 @@ export function AppCard({ app, onOpenLogs, onRefresh, onError }: AppCardProps) {
             setShowHistory(false);
             onOpenLogs(selected.id, app.name, selected.status);
           }}
+        />
+      )}
+      {showEnv && (
+        <EnvironmentModal
+          appId={app.id}
+          appName={app.name}
+          onClose={() => setShowEnv(false)}
+        />
+      )}
+      {showRuntimeLogs && (
+        <RuntimeLogsModal
+          appId={app.id}
+          appName={app.name}
+          onClose={() => setShowRuntimeLogs(false)}
         />
       )}
     </article>
